@@ -123,6 +123,61 @@ function execGit(args: string[]): void {
   execFileSync("git", args, { stdio: "inherit", env: process.env });
 }
 
+/**
+ * Fetches the base branch with enough depth to find the merge base with HEAD.
+ *
+ * When a PR is not on top of the target branch (the base branch has advanced
+ * since the PR was created), `git diff origin/baseBranch...HEAD` requires the
+ * merge base commit to be in the local history. Without it, callers using
+ * `git diff origin/baseBranch...HEAD` will get a two-dot diff that includes
+ * unrelated changes from the base branch alongside the PR's own changes.
+ *
+ * Strategy: fetch the base branch at `initialDepth`, check for the merge base,
+ * and if not found double the depth (initialDepth → initialDepth*2 → … → 512).
+ * If the merge base is still not found at depth 512, a warning is logged and
+ * the function returns without throwing (graceful degradation).
+ *
+ * @param baseBranch - The validated base branch name (e.g. "main")
+ * @param initialDepth - Starting fetch depth (should match the PR branch depth)
+ */
+function fetchBaseBranchForMergeBase(
+  baseBranch: string,
+  initialDepth: number,
+): void {
+  const maxDepth = 512;
+  // Clamp so that a large initialDepth never silently skips the retry logic.
+  let depth = Math.min(initialDepth, maxDepth);
+
+  while (true) {
+    console.log(
+      `Fetching base branch '${baseBranch}' at depth ${depth} to ensure merge base is available...`,
+    );
+    execGit(["fetch", "origin", `--depth=${depth}`, baseBranch]);
+
+    try {
+      execFileSync("git", ["merge-base", `origin/${baseBranch}`, "HEAD"], {
+        stdio: "pipe",
+      });
+      console.log(
+        `Merge base found between origin/${baseBranch} and HEAD at fetch depth ${depth}.`,
+      );
+      return;
+    } catch {
+      if (depth >= maxDepth) break;
+      depth = Math.min(depth * 2, maxDepth);
+      console.log(
+        `Merge base not yet found, deepening base branch fetch to depth ${depth}...`,
+      );
+    }
+  }
+
+  console.warn(
+    `Warning: could not find merge base between origin/${baseBranch} and HEAD ` +
+      `within fetch depth ${maxDepth}. The PR diff may include unrelated changes ` +
+      `from ${baseBranch} when using 'git diff origin/${baseBranch}...HEAD'.`,
+  );
+}
+
 export type BranchInfo = {
   baseBranch: string;
   claudeBranch?: string;
@@ -192,6 +247,14 @@ export async function setupBranch(
       // For open PRs, we need to get the base branch of the PR
       const baseBranch = prData.baseRefName;
       validateBranchName(baseBranch);
+
+      // Fetch the base branch with sufficient depth to find the merge base.
+      // This is required for 'git diff origin/baseBranch...HEAD' to work correctly
+      // when the PR is not on top of the target branch (i.e. the base branch has
+      // advanced since the PR was created). Without this, git cannot locate the
+      // merge base and the three-dot diff falls back to showing all unrelated
+      // changes from the base branch alongside the PR's actual changes.
+      fetchBaseBranchForMergeBase(baseBranch, fetchDepth);
 
       return {
         baseBranch,
