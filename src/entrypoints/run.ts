@@ -28,7 +28,10 @@ import { prepareTagMode } from "../modes/tag";
 import { prepareAgentMode } from "../modes/agent";
 import { checkContainsTrigger } from "../github/validation/trigger";
 import { restoreConfigFromBase } from "../github/operations/restore-config";
-import { validateBranchName } from "../github/operations/branch";
+import {
+  validateBranchName,
+  fetchBaseBranchForMergeBase,
+} from "../github/operations/branch";
 import { collectActionInputsPresence } from "./collect-inputs";
 import { updateCommentLink } from "./update-comment-link";
 import { formatTurnsFromData } from "./format-turns";
@@ -251,6 +254,11 @@ async function run() {
       }
       if (restoreBase) {
         restoreConfigFromBase(restoreBase);
+        // restoreConfigFromBase re-fetches origin/<base> at --depth=1, which
+        // overwrites the deeper fetch done by fetchBaseBranchForMergeBase in
+        // branch.ts and loses the merge base. Re-establish it so that Claude
+        // can run `git diff origin/<base>...HEAD` without "no merge base".
+        fetchBaseBranchForMergeBase(restoreBase);
       }
     }
 

@@ -123,6 +123,60 @@ function execGit(args: string[]): void {
   execFileSync("git", args, { stdio: "inherit", env: process.env });
 }
 
+/**
+ * Fetches the base branch with enough depth to find the merge base with HEAD.
+ *
+ * When a PR is not on top of the target branch (the base branch has advanced
+ * since the PR was created), `git diff origin/baseBranch...HEAD` requires the
+ * merge base commit to be in the local history. Without it, callers using
+ * `git diff origin/baseBranch...HEAD` will get a two-dot diff that includes
+ * unrelated changes from the base branch alongside the PR's own changes.
+ *
+ * Strategy: fetch the base branch at depth 100. If the merge base is not
+ * found, fall back to --unshallow to fetch the full base branch history.
+ * This handles PRs branched off commits arbitrarily far back.
+ *
+ * @param baseBranch - The validated base branch name (e.g. "main")
+ */
+export function fetchBaseBranchForMergeBase(baseBranch: string): void {
+  console.log(
+    `Fetching base branch '${baseBranch}' at depth 100 to ensure merge base is available...`,
+  );
+  execGit(["fetch", "origin", "--depth=100", baseBranch]);
+
+  try {
+    execFileSync("git", ["merge-base", `origin/${baseBranch}`, "HEAD"], {
+      stdio: "pipe",
+    });
+    console.log(
+      `Merge base found between origin/${baseBranch} and HEAD at fetch depth 100.`,
+    );
+    return;
+  } catch {
+    // Not found within 100 commits — fall back to full history.
+  }
+
+  console.log(
+    `Merge base not found within depth 100, falling back to --unshallow for '${baseBranch}'...`,
+  );
+  execGit(["fetch", "origin", "--unshallow", baseBranch]);
+
+  try {
+    execFileSync("git", ["merge-base", `origin/${baseBranch}`, "HEAD"], {
+      stdio: "pipe",
+    });
+    console.log(
+      `Merge base found between origin/${baseBranch} and HEAD after --unshallow.`,
+    );
+  } catch {
+    console.warn(
+      `Warning: could not find merge base between origin/${baseBranch} and HEAD ` +
+        `even after --unshallow. The PR diff may include unrelated changes ` +
+        `from ${baseBranch} when using 'git diff origin/${baseBranch}...HEAD'.`,
+    );
+  }
+}
+
 export type BranchInfo = {
   baseBranch: string;
   claudeBranch?: string;
@@ -192,6 +246,14 @@ export async function setupBranch(
       // For open PRs, we need to get the base branch of the PR
       const baseBranch = prData.baseRefName;
       validateBranchName(baseBranch);
+
+      // Fetch the base branch with sufficient depth to find the merge base.
+      // This is required for 'git diff origin/baseBranch...HEAD' to work correctly
+      // when the PR is not on top of the target branch (i.e. the base branch has
+      // advanced since the PR was created). Without this, git cannot locate the
+      // merge base and the three-dot diff falls back to showing all unrelated
+      // changes from the base branch alongside the PR's actual changes.
+      fetchBaseBranchForMergeBase(baseBranch);
 
       return {
         baseBranch,
